@@ -87,6 +87,10 @@ GARMIN_WELLNESS_MIGRATE_START_DAYS=0
 | `GARMIN_WELLNESS_SYNC_DAYS` / `GARMIN_WELLNESS_SYNC_DAYS_DEFAULT` | 日常同步时检查最近几天的健康数据 | 1 |
 | `GARMIN_WELLNESS_MIGRATE_DAYS` / `GARMIN_WELLNESS_MIGRATE_DAYS_DEFAULT` | 历史迁移健康数据天数（0 表示不迁移） | 0 |
 | `GARMIN_WELLNESS_MIGRATE_START_DAYS` / `GARMIN_WELLNESS_MIGRATE_START_DAYS_DEFAULT` | 历史健康数据迁移跳过的起始天数（0 表示从今天开始） | 0 |
+| `BARK_KEY` | Bark 设备 key。不配置则不发任何通知，也不做失败计数，见下文「通知（Bark）」 | 空 |
+| `BARK_SERVER` | 自建 Bark 服务器地址（含 `http://` 或 `https://`，末尾斜杠可有可无，可带路径前缀；只写地址，不要拼 key）。`yarn rq` 不使用它 | `https://api.day.app` |
+| `BARK_FAIL_THRESHOLD` | 同一类失败连续出现多少次（按运行次数计）才通知一次；需为 >=1 的整数（最多 6 位数字），`1` 表示失败立即通知；其余写法（0、负数、小数、非数字、超长）会警告并回落到默认值，`0` 不表示关闭 | 3 |
+| `BARK_NOTIFY_SUCCESS` | 设为 `true` 时，同步到新活动也发通知（`新增 N 条活动`） | false |
 
 注意：`.env` 的值不要带引号或分号——`docker run --env-file` 不会剥引号、分号会被当成值的一部分（会变成错误密码或 NaN 参数）。
 
@@ -99,6 +103,56 @@ Garmin 推出了 [Connect Personal API](https://developer.garmin.com/gc-develope
 - Wellness 健康数据：Personal API 不提供 Wellness FIT 文件，开启 Wellness 时来源端仍会用账号密码登录。
 - Garmin 文档没有公布调用频率限制，程序对 429 / 5xx 做了有限次的退避重试。key 到期后需要重新创建。
 - 这些变量通过 `.env` 读取，本地运行和 Docker 都有效；仓库自带的 GitHub Actions workflow 目前没有透传它们，要在 Actions 里使用，需要自行在 workflow 的 `env:` 里加入对应的 secrets。
+
+### 通知（Bark）
+可以通过 [Bark](https://github.com/Finb/Bark) 收到同步失败的通知。不配置 `BARK_KEY` 则不发任何通知，也不做失败计数。
+
+```dotenv
+# 最简配置：使用官方 Bark 服务器
+BARK_KEY=your_bark_device_key
+
+# 自建 Bark 服务器，失败 1 次就通知，同步到新活动也通知
+BARK_KEY=your_bark_device_key
+BARK_SERVER=https://bark.example.com
+BARK_FAIL_THRESHOLD=1
+BARK_NOTIFY_SUCCESS=true
+```
+
+- 失败分两类，**分开计数、共用** `BARK_FAIL_THRESHOLD`：
+  - 同步中断：登录、拉取活动列表、下载 FIT 文件阶段出错，本轮没跑完，进程以退出码 1 结束。Personal API key 失效时会先回退到账号密码登录，只有无法回退（没填账号密码，或回退登录也失败）才算同步中断。
+  - 部分上传失败：**上传阶段的任何错误**（含网络、鉴权失效、限流、5xx）都算在这一类。本轮仍会跑完，退出码仍为 0（Actions 页面是绿色），失败的活动会在下次同步重试，同步游标不推进。目标端宕机或限流时，通知标题也是「部分活动上传失败」（可能是本轮全部都失败了）。
+- `BARK_FAIL_THRESHOLD` 默认 3，必须是 >=1 的整数（最多 6 位数字）；其余写法（0、负数、小数、非数字、超长）会在日志里警告并回落到默认值 3。`0` 不表示关闭通知，不想要通知就不要配置 `BARK_KEY`。
+- 通知规则：某一类连续失败达到阈值，通知一次；之后继续失败不再重复通知；之后第一次成功，通知一次「已恢复」并把计数清零。没达到阈值就成功了，静默清零。通知没发出去（网络问题等）不算已通知，下次再试。计数以一次运行为单位，不是活动条数（一轮里失败 5 条活动只算 1 次）。
+- 恢复通知：标题为 `<方向> <动作>已恢复`（动作为 同步 / 全量同步 / Wellness 同步），正文为 `<类别名>已恢复`；两类同时恢复时合并为一条。
+- 「连续」的含义：同步中断的计数，会被任何跑完整轮的运行清零（即使该轮有活动上传失败）；部分上传失败的计数，只会被「跑完整轮且没有上传失败」的运行清零，中间夹着一次同步中断（没跑完）不会清零它。
+- 计数按「同步方向 + 类别」分别记录（国区 → 国际区、国际区 → 国区互不影响）：`sync_*` 与 `sync_all_*` 共用一份计数，`sync_wellness_*` 单独一份（只有「同步中断」一类）。计数保存在 `db/garmin.db`，和同步游标一样。
+- 如果 `db/garmin.db` 无法读写（只读、损坏等），失败次数记不下来，这时每次失败都会直接通知（不再按次数合并）。
+- `BARK_NOTIFY_SUCCESS=true` 时，增量同步（`sync_*` / `sync_all_*`）到新活动会发一条通知（`新增 N 条活动`），默认关闭；同步有上传失败时，这条通知的正文会附带失败条数（`新增 N 条活动，另有 M 条上传失败`），不受 `BARK_FAIL_THRESHOLD` 限制。
+- 历史迁移（`migrate_*`）运行失败（抛错中断，退出码 1）时立即通知，不计次数；迁移中单条活动上传失败只记入 `log/` 下的 `_failed.log`，不通知。
+- 通知请求会等待发出（最多 5 秒）再退出；通知失败只打印日志，不影响同步结果和退出码。
+- GitHub Actions：`BARK_KEY` 等配置在 Secrets 里，`BARK_FAIL_THRESHOLD` / `BARK_NOTIFY_SUCCESS` 建议配置在 Variables（见下文「Github运行方案」）。
+
+#### 自建 Bark / Docker 注意事项
+- 验证通知通道：执行 `curl "<BARK_SERVER>/<你的key>/测试/hello"`，能收到推送即通道正常。默认阈值 3 时前两次失败不会推送，日志里会有 `[bark] ... 未达到通知次数`；想快速看到效果，可临时设 `BARK_FAIL_THRESHOLD=1`。
+- 用 Docker 时还要在容器内验证网络（宿主机能通不代表容器能通）：`docker-compose run --rm daily-sync wget -qO- "<完整推送URL>"`，URL 即上面 `curl` 用的那个。
+- `BARK_SERVER` 只写服务器地址（可带路径前缀），**不要把 key 拼进去**（Bark App 里显示的完整推送 URL 不要整段粘贴）。地址必须以 `http://` 或 `https://` 开头且格式合法，否则会在日志里提示并跳过通知；地址里不要带 `?`、`#`、空格、分号、引号等特殊字符，也不要有中文（`.env` 行尾不要写 `# 注释` 或 `;`）；不合规的地址会被判为格式不正确并跳过。要写最终地址：请求不会跟随重定向，服务端若把 http 重定向到 https，请直接写 `https://`。
+- 通知只在发生失败、失败后恢复（或开启了 `BARK_NOTIFY_SUCCESS` 且有新活动）时才发；配置写法错误（缺 scheme、带 `#` / `?` / 空格、重定向、证书问题）只会在日志（`docker logs`）里出现 `[bark]` 开头的行，所以配好后建议先用上面的 `curl` 验证通道。
+- 容器里的 `localhost` / `127.0.0.1` 指向容器自己；自建 Bark 在宿主机或别的容器时，请用 `host.docker.internal`（Linux 上需要额外配置 `host-gateway`）、compose 服务名或局域网 IP。
+- 自签名 HTTPS 证书会被拒绝（没有跳过校验的选项）：内网可以用 `http://`，或换成受信任的证书。
+- 失败次数存在 `db/garmin.db`：`docker-compose.yml` 已挂载 `./db`；用 `docker run` 时需要自己挂载 `/app/db`，否则每次运行计数都从 0 开始，阈值大于 1 时永远不会通知。
+- 修改 `.env` 后需要重建容器才生效：`docker-compose up -d --build --force-recreate`；`docker start` / `docker restart` 不会重新读取 `.env`。
+- 更新代码（`git pull`）后必须重新构建镜像：`docker-compose up -d --build`，否则容器里仍是旧代码，通知不会生效。
+- 自建 Bark 部署在内网时，GitHub Actions 的 runner 访问不到它，Actions 里需要公网可达的地址。
+
+#### 不在通知范围内
+- Wellness 单个日期或文件的失败（仍只打印日志）。
+- 进程被强行终止时：Actions 里 `timeout-minutes: 15` 超时、内存不足被系统杀掉、`docker stop` 等，既不计数也不通知；Actions 里该次运行本身会在页面上显示为失败。
+- **`yarn rq`（RunningQuotient 脚本）仍然使用旧逻辑**：它把同一个 `BARK_KEY` 发往官方 `https://api.day.app`，**不使用 `BARK_SERVER`**，也没有失败计数。如果你的 key 属于自建服务器，请不要使用 `yarn rq`，否则失败时 key 会被发到官方服务器。
+
+#### 通知内容与隐私
+- 程序不会主动把账号、密码、token、Personal API key 写入通知；但通知正文是原始错误信息（总长截断到 300 字符），其中可能含主机名、IP:端口、相对路径等，这些内容会发送到 `BARK_SERVER`（使用官方 `api.day.app` 时即第三方服务器和 Apple 推送）。
+- key 在请求路径里：公网服务器请使用 `https://`；请求不会跟随重定向。
+- 设置了 `http_proxy` / `https_proxy` 时，请求会经过代理，key 对代理可见；而且 axios 经 HTTP 代理访问 https 目标时不会建立隧道，key 在到代理这一跳上是明文，所以在有代理的环境下，`https://` 并不等于端到端加密。
 
 ### 修改docker-compose.yml 文件
 
@@ -201,8 +255,15 @@ GARMIN_GLOBAL_USERNAME       # 佳明国际区账号
 GARMIN_GLOBAL_PASSWORD       # 佳明国际区密码
 GARMIN_MIGRATE_NUM           # 历史活动迁移数量，迁移 workflow 使用
 GARMIN_MIGRATE_START         # 历史活动迁移起始位置，迁移 workflow 使用
-BARK_KEY                     # 可选，Bark 失败通知
+BARK_KEY                     # 可选，Bark 设备 key，配置后才会发通知
+BARK_SERVER                  # 可选，自建 Bark 服务器地址，默认 https://api.day.app
+BARK_FAIL_THRESHOLD          # 可选，同一类失败连续多少次才通知一次，默认 3（建议配置在 Variables）
+BARK_NOTIFY_SUCCESS          # 可选，true 时同步到新活动也通知，默认关闭（建议配置在 Variables）
 ```
+
+`BARK_FAIL_THRESHOLD`（如 3）和 `BARK_NOTIFY_SUCCESS`（true）这类很短的值如果存成 Secrets，Actions 会把日志里所有等于该值的字符串打码（一个 `3` 会让日志里所有的 3 变成 `***`）。所以这两项建议配置在 Variables（`Settings -> Secrets and variables -> Actions -> Variables`），Sync workflow 先读 Variables，没有再读同名 Secrets；其余变量（尤其 `BARK_KEY`）仍然用 Secrets。
+
+通知规则见上文「通知（Bark）」。Sync workflow 末尾名为「保存数据库（Save Garmin Session）」的步骤（提交 `db/garmin.db`）即使同步失败也会保存（用于保存失败计数），手动取消的运行除外；Migrate workflow 只传入 `BARK_KEY` 和 `BARK_SERVER`（迁移失败立即通知，不计次数）。
 
 Wellness 健康数据默认关闭。需要同步步数、睡眠、HRV、压力等健康数据时，再额外配置，并运行 `sync_all_*` 或 `sync_wellness_*` 命令：
 

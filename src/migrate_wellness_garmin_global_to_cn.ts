@@ -1,23 +1,13 @@
-import { BARK_KEY_DEFAULT } from './constant';
 import { getGaminCNClient } from './utils/garmin_cn';
 import { getGaminGlobalClient } from './utils/garmin_global';
 import { migrateGarminWellnessByDateRange } from './utils/garmin_wellness';
+import { runWithNotify } from './utils/sync_notify';
 
-const axios = require('axios');
-const core = require('@actions/core');
-const BARK_KEY = process.env.BARK_KEY ?? BARK_KEY_DEFAULT;
-
-const main = async () => {
-    try {
-        const clientCN = await getGaminCNClient();
-        const clientGlobal = await getGaminGlobalClient();
-        await migrateGarminWellnessByDateRange(clientGlobal, clientCN);
-    } catch (e) {
-        axios.get(
-            `https://api.day.app/${BARK_KEY}/Garmin Global -> Garmin CN Wellness 迁移数据运行失败了，快去检查！/${e.message}`);
-        core.setFailed(e.message);
-        throw new Error(e);
+runWithNotify({ label: 'Garmin Global -> Garmin CN', action: 'Wellness 迁移' }, async () => {
+    const clientCN = await getGaminCNClient();
+    const clientGlobal = await getGaminGlobalClient();
+    if (!clientCN || !clientGlobal) {
+        throw new Error('佳明登录失败，无法开始迁移');
     }
-};
-
-main();
+    await migrateGarminWellnessByDateRange(clientGlobal, clientCN);
+});

@@ -20,6 +20,7 @@ import {
     syncGarminWellnessRecentDays,
 } from './garmin_wellness';
 import { getPersonalApiClient, hasPersonalApiKey, isPersonalApiClient } from './garmin_personal';
+import type { SyncRunResult } from './sync_notify';
 
 const { GarminConnect } = require('@gooin/garmin-connect');
 
@@ -222,13 +223,20 @@ export const migrateAllGarminGlobal2GarminCN = async (count = 200) => {
     await migrateGarminGlobalActivities2GarminCN(clientGlobal, clientCn, count);
     // 只有真正要迁移 Wellness 时才需要旧版源端客户端（否则源端全程不做账号密码登录）
     const wellnessClientGlobal = getGarminWellnessMigrateDays() > 0 ? await getGlobalWellnessSourceClient(clientGlobal) : clientGlobal;
+    if (!wellnessClientGlobal) {
+        throw new Error('佳明登录失败，无法开始 Wellness 迁移');
+    }
     await migrateGarminWellnessByDateRange(wellnessClientGlobal, clientCn);
 };
 
 export const syncGarminGlobalActivities2GarminCN = async (
     clientGlobal: GarminClientType,
     clientCN: GarminClientType,
-) => {
+): Promise<SyncRunResult> => {
+    if (!clientGlobal || !clientCN) {
+        throw new Error('佳明登录失败，无法开始同步');
+    }
+
     // 增量同步游标：上次成功同步到的国际区活动开始时间（存于 db/garmin.db）；
     // 无游标（首次运行）时以目标端最新活动为基准；之后从游标位置翻页取新增活动，不再有"只检查最近 N 条"的限制
     const cursor = await getSyncCursor('GLOBAL2CN');
@@ -302,21 +310,26 @@ export const syncGarminGlobalActivities2GarminCN = async (
     } else {
         console.log(`同步结束：新增 ${actualNewActivityCount} 条，重复 ${duplicateCount} 条，失败 ${failedCount} 条；存在失败，同步游标未推进，下次同步将重试失败条目`);
     }
+    return { newCount: actualNewActivityCount, duplicateCount, failedCount };
 };
 
-export const syncGarminGlobal2GarminCN = async () => {
+export const syncGarminGlobal2GarminCN = async (): Promise<SyncRunResult> => {
     const clientCN = await getGaminCNClient();
     const clientGlobal = await getGaminGlobalSourceClient();
 
-    await syncGarminGlobalActivities2GarminCN(clientGlobal, clientCN);
+    return syncGarminGlobalActivities2GarminCN(clientGlobal, clientCN);
 };
 
-export const syncAllGarminGlobal2GarminCN = async () => {
+export const syncAllGarminGlobal2GarminCN = async (): Promise<SyncRunResult> => {
     const clientCN = await getGaminCNClient();
     const clientGlobal = await getGaminGlobalSourceClient();
 
-    await syncGarminGlobalActivities2GarminCN(clientGlobal, clientCN);
+    const result = await syncGarminGlobalActivities2GarminCN(clientGlobal, clientCN);
     // 只有 Wellness 同步开启时才需要旧版源端客户端（否则源端全程不做账号密码登录）
     const wellnessClientGlobal = isGarminWellnessSyncEnabled() ? await getGlobalWellnessSourceClient(clientGlobal) : clientGlobal;
+    if (!wellnessClientGlobal) {
+        throw new Error('佳明登录失败，无法开始 Wellness 同步');
+    }
     await syncGarminWellnessRecentDays(wellnessClientGlobal, clientCN);
+    return result;
 };
