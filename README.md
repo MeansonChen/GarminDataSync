@@ -144,6 +144,7 @@ yarn migrate_garmin_cn_to_global
 yarn migrate_garmin_global_to_cn
 ```
 > 迁移命令默认自动翻页直到迁完所有历史数据（重复的活动自动跳过），`GARMIN_MIGRATE_NUM_DEFAULT` 为每页条数，一般无需修改；断点续传时才需要改 `GARMIN_MIGRATE_START_DEFAULT` 起始偏移。调试时可设置 `GARMIN_MIGRATE_AUTO_PAGE=false` 只跑一批（从 START 起 NUM 条），避免每次跑全量。
+> 如果 `.env` 里设置了 `SYNC_INTERVAL_MINUTES` / `RESTART_POLICY`，行为见下文「容器内置定时同步」，跑迁移前请先去掉它们（`docker run` 用户还要去掉 `--restart`，它是命令行参数，不在 `.env` 里）。
 
 ### 迁移日志
 迁移运行时的完整日志会同时写入 `log/` 目录（容器内为 `/app/log`，compose 已自动挂载到宿主机 `./log`）：
@@ -182,12 +183,36 @@ yarn migrate_wellness_global_to_cn
 ```shell
 docker-compose up
 ```
+如果 `.env` 里设置了 `SYNC_INTERVAL_MINUTES` / `RESTART_POLICY`，行为见下文「容器内置定时同步」，只想跑一次请先去掉它们。
 
 ### 配置系统定时任务
 参照下文中的 `定时任务(Linux Only)`，把命令替换成使用
 ```shell
 docker start daily-sync
 ```
+
+### 容器内置定时同步（可选）
+让容器自己定时重复同步，不用另配系统定时任务。只对 Docker 里的 `yarn sync_*` 生效（含 `sync_all_*`、`sync_wellness_*`；`yarn run sync_cn` 不算），`migrate_*` 等其他命令每次启动只跑一次。
+1. 先不开循环，手动跑通一次（会在 `db/garmin.db` 里生成登录会话）。
+2. 在 `.env` 里加上（用 `docker run --env-file` 时，值不要带引号或分号）：
+```dotenv
+SYNC_INTERVAL_MINUTES=15
+RESTART_POLICY=unless-stopped
+```
+3. 执行 `docker-compose up -d --build`。更新代码后必须带 `--build`：旧镜像没有入口脚本，会静默忽略间隔，若同时配了 `unless-stopped` 就会连续重启、连续同步。
+
+- 间隔：不超过 7 位的正整数（分钟）。先立即同步一次，之后每轮结束后等待这么久；不设、留空或 `0` 表示不循环（默认）；命令是 `yarn sync_*` 时其他值会直接报错退出。
+- **重启策略警告**：`unless-stopped` 是服务级设置，容器退出后（无论退出码、无论什么命令）都会被 Docker 自动重启，所以只有设置了有效间隔且命令是 `yarn sync_*` 时才使用（不要用 `always`）。没设或设为 `0` 的间隔、命令是 `migrate_*`（跑一次就退出）会被反复拉起，造成连续重复同步 / 重复迁移，并可能触发登录限流；间隔写错则脚本在启动 yarn 前就报错退出，只会反复重启并报错、不会同步。好处是 Docker 服务或主机重启后自动恢复；手动 `docker stop` / `docker-compose stop` 后不会被拉起，需 `docker start daily-sync` 或 `docker-compose up -d`。跑迁移前请先去掉 `.env` 里这两项。
+- 失败与负载：某轮退出码非 0 不会让容器退出，下个周期重试；个别活动（或 Wellness）上传失败不会让退出码变非 0，要看该轮输出里的“失败”/`failed` 条目。`sync_wellness_*`（以及开启了 `GARMIN_SYNC_WELLNESS` 的 `sync_all_*`）每轮都会重复检查最近几天的健康数据，间隔宜设更长；登录持续失败（密码错、ECG 验证码、被限流）会每个周期重试登录，间隔不要低于 15 分钟。没有单轮超时：日志只有“第 N 轮开始”而长期没有结束行，说明该轮卡住，执行 `docker restart daily-sync`。
+- 运维：`docker logs -f daily-sync` 应能看到 `[scheduler]` 行（看不到：镜像没重建、命令不是 `yarn sync_*`，或间隔没生效）；改 `.env` 后要 `docker-compose up -d --force-recreate`（`docker restart` 不会重读 `.env`，单纯 `up -d` 也可能检测不到 `env_file` 的变化）；停止用 `docker stop daily-sync` 或 `docker-compose down`。
+
+用 `docker run` 的话：仅当命令是 `yarn sync_*` 且 `.env` 里已有有效间隔时才加 `--restart unless-stopped`（改成 `migrate_*` 前先去掉），也先手动跑通一次（若已有同名容器先 `docker rm daily-sync`；compose 用户 `docker-compose up` 之后同理）。示例：
+```shell
+docker build -t daily-sync .
+docker run -d --name daily-sync --restart unless-stopped --log-opt max-size=10m --env-file .env -v "$PWD/db:/app/db" -v "$PWD/log:/app/log" daily-sync
+```
+`--name` 是上面 logs / stop 命令的前提；必须挂载 `db`，否则重建后会话和同步游标会丢；改 `.env` 或更新镜像后，先 `docker stop daily-sync && docker rm daily-sync` 再重新 `docker run`。`RESTART_POLICY` 只对 compose 生效。
+
 ## Github运行方案
 因为项目之前在Github上占用过多资源被封禁，现在已经调整了执行的频率，熟悉代码的话，将代码下载下来，上传到github，通过 github Actions执行
 具体参考下方文档或参考视频教程: https://www.bilibili.com/video/BV1v94y1Q7oR/?spm_id_from=333.999.0.0

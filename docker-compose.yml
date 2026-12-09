@@ -11,7 +11,10 @@ services:
       - ./log:/app/log
     container_name: daily-sync
     tty: true
-    # 每次容器启动执行的功能（默认国区同步到国际区），可选：
+    # 重启策略，默认 no，详见 README「容器内置定时同步」；仅当命令是 yarn sync_* 且设置了有效
+    # SYNC_INTERVAL_MINUTES 时才设 unless-stopped（不要设 always）；改成 migrate_* 前先去掉
+    restart: ${RESTART_POLICY:-no}
+    # 每次容器启动执行的功能（默认国区同步到国际区；设置 SYNC_INTERVAL_MINUTES 后 yarn sync_* 会循环），可选：
     #   yarn sync_cn                     同步：国区 → 国际区（默认）
     #   yarn sync_global                 同步：国际区 → 国区
     #   yarn migrate_garmin_cn_to_global 迁移历史数据：国区 → 国际区
