@@ -114,6 +114,13 @@ export const RQ_ROUTES_DEFAULT = {
 };
 
 export const BARK_KEY_DEFAULT = '';
+// Bark 通知相关（环境变量：BARK_KEY / BARK_SERVER / BARK_FAIL_THRESHOLD / BARK_NOTIFY_SUCCESS，留空即用下面的默认值）
+// BARK_SERVER：自建 Bark 服务器地址，默认官方服务器
+export const BARK_SERVER_DEFAULT = 'https://api.day.app';
+// BARK_FAIL_THRESHOLD：同一类失败连续出现多少次才通知一次（1=失败立即通知）
+export const BARK_FAIL_THRESHOLD_DEFAULT = 3;
+// BARK_NOTIFY_SUCCESS：为 true 时，同步到新活动也发通知
+export const BARK_NOTIFY_SUCCESS_DEFAULT = false;
 
 /**
  * STRAVA ACCOUNT

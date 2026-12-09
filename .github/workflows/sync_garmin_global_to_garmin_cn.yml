@@ -28,6 +28,9 @@ env:
   GOOGLE_API_CLIENT_EMAIL: ${{ secrets.GOOGLE_API_CLIENT_EMAIL }}
   GOOGLE_API_PRIVATE_KEY: ${{ secrets.GOOGLE_API_PRIVATE_KEY }}
   BARK_KEY: ${{ secrets.BARK_KEY }}
+  BARK_SERVER: ${{ secrets.BARK_SERVER }}
+  BARK_FAIL_THRESHOLD: ${{ vars.BARK_FAIL_THRESHOLD || secrets.BARK_FAIL_THRESHOLD }}
+  BARK_NOTIFY_SUCCESS: ${{ vars.BARK_NOTIFY_SUCCESS || secrets.BARK_NOTIFY_SUCCESS }}
   GARMIN_USERNAME: ${{ secrets.GARMIN_USERNAME }}
   GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
   GARMIN_GLOBAL_USERNAME: ${{ secrets.GARMIN_GLOBAL_USERNAME }}
@@ -52,6 +55,9 @@ jobs:
       - run: yarn
       - run: yarn ${{ github.event.inputs.sync_command || 'sync_global' }}
         timeout-minutes: 15
-      - uses: stefanzweifel/git-auto-commit-action@v5
+      # 同步失败时也要保存数据库，否则失败次数存不下来（运行被手动取消时不保存）
+      - name: 保存数据库（Save Garmin Session）
+        uses: stefanzweifel/git-auto-commit-action@v5
+        if: ${{ !cancelled() }}
         with:
           commit_message: Save Garmin Session

@@ -5,6 +5,9 @@ garmin_fit_files
 garmin_wellness_files
 .env
 db/*.db
+db/*.db-journal
+db/*.db-wal
+db/*.db-shm
 ./src/constant.my.ts
 .env
 

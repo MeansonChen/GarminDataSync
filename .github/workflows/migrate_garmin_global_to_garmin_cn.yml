@@ -18,6 +18,7 @@ on:
 
 env:
   BARK_KEY: ${{ secrets.BARK_KEY }}
+  BARK_SERVER: ${{ secrets.BARK_SERVER }}
   GARMIN_USERNAME: ${{ secrets.GARMIN_USERNAME }}
   GARMIN_PASSWORD: ${{ secrets.GARMIN_PASSWORD }}
   GARMIN_GLOBAL_USERNAME: ${{ secrets.GARMIN_GLOBAL_USERNAME }}

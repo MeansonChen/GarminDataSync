@@ -21,6 +21,15 @@ export const initDB = async () => {
             last_sync_start_time TEXT,
             updated_at TEXT
         )`);
+    // 通知状态：每个同步范围 + 失败类别一行，记录连续失败次数，以及这一轮失败是否已经发过通知（不存错误内容）
+    await db.exec(`CREATE TABLE IF NOT EXISTS garmin_notify_state (
+            scope VARCHAR(40) NOT NULL,
+            category VARCHAR(20) NOT NULL,
+            consecutive_failures INTEGER NOT NULL DEFAULT 0,
+            notified INTEGER NOT NULL DEFAULT 0,
+            updated_at TEXT,
+            PRIMARY KEY (scope, category)
+        )`);
 };
 
 export const getDB = async () => {
@@ -83,6 +92,28 @@ export const setSyncCursor = async (direction: string, lastSyncStartTime: string
          ON CONFLICT(direction) DO UPDATE SET last_sync_start_time = excluded.last_sync_start_time, updated_at = excluded.updated_at`,
         direction,
         lastSyncStartTime,
+    );
+};
+
+export const getNotifyState = async (scope: string, category: string): Promise<{ failures: number; notified: boolean }> => {
+    const db = await getDB();
+    const row = await db.get(
+        'SELECT consecutive_failures, notified FROM garmin_notify_state WHERE scope = ? AND category = ?',
+        scope,
+        category,
+    );
+    return { failures: row?.consecutive_failures ?? 0, notified: !!row?.notified };
+};
+
+export const setNotifyState = async (scope: string, category: string, failures: number, notified: boolean) => {
+    const db = await getDB();
+    await db.run(
+        `INSERT INTO garmin_notify_state (scope, category, consecutive_failures, notified, updated_at) VALUES (?, ?, ?, ?, datetime('now'))
+         ON CONFLICT(scope, category) DO UPDATE SET consecutive_failures = excluded.consecutive_failures, notified = excluded.notified, updated_at = excluded.updated_at`,
+        scope,
+        category,
+        failures,
+        notified ? 1 : 0,
     );
 };
 
