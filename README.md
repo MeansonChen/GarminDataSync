@@ -81,6 +81,7 @@ GARMIN_WELLNESS_MIGRATE_START_DAYS=0
 | `GARMIN_MIGRATE_START` / `GARMIN_MIGRATE_START_DEFAULT` | 从第几条活动开始迁移（1=最新一条，0 或不填=全部；断点续传时填上次迁到的序号） | 0 |
 | `GARMIN_MIGRATE_AUTO_PAGE` | 自动翻页开关：`true`/不填=自动翻页直到迁完；`false`=只跑一批（从 START 起 NUM 条，调试用） | true |
 | `GARMIN_SYNC_NUM` / `GARMIN_SYNC_NUM_DEFAULT` | 增量同步每页拉取的条数。同步是增量的：每次同步完成后把最后同步到的活动时间记录在 `db/garmin.db`，下次从该游标位置翻页取新增活动，一次新增任意多条都不会漏；只影响单次拉取条数，不再有"只检查最近 10 条"的限制 | 10 |
+| `GARMIN_AUTO_HISTORY` / `GARMIN_AUTO_HISTORY_DEFAULT` | 首次同步前自动补齐历史活动的开关（`true`/`1`/`yes`/`on` 开启，其余一律关闭，默认关闭）。开启后，某个同步方向还没有同步游标（通常是第一次同步；`db/garmin.db` 被删除、或 `docker run` 没挂载 /app/db 时每次运行都算）时，会先迁移全部历史活动再继续增量同步，不用再手动跑 `migrate_garmin_*`（Wellness 历史除外），见下文「首次同步前自动补历史」 | false |
 | `GARMIN_CN_PERSONAL_API_KEY` / `GARMIN_CN_PERSONAL_API_KEY_DEFAULT` | 国区 Personal API Key（可选）。配置后国区作为**数据来源**时用 key 获取数据，见下文「使用 Personal API Key 获取数据」 | 空 |
 | `GARMIN_GLOBAL_PERSONAL_API_KEY` / `GARMIN_GLOBAL_PERSONAL_API_KEY_DEFAULT` | 国际区 Personal API Key（可选），用法同上 | 空 |
 | `GARMIN_SYNC_WELLNESS` / `GARMIN_SYNC_WELLNESS_DEFAULT` | Wellness 健康数据同步开关（`true`/`false`，默认关闭） | false |
@@ -199,6 +200,13 @@ yarn migrate_garmin_global_to_cn
 ```
 > 迁移命令默认自动翻页直到迁完所有历史数据（重复的活动自动跳过），`GARMIN_MIGRATE_NUM_DEFAULT` 为每页条数，一般无需修改；断点续传时才需要改 `GARMIN_MIGRATE_START_DEFAULT` 起始偏移。调试时可设置 `GARMIN_MIGRATE_AUTO_PAGE=false` 只跑一批（从 START 起 NUM 条），避免每次跑全量。
 > 如果 `.env` 里设置了 `SYNC_INTERVAL_MINUTES` / `RESTART_POLICY`，行为见下文「容器内置定时同步」，跑迁移前请先去掉它们（`docker run` 用户还要去掉 `--restart`，它是命令行参数，不在 `.env` 里）。
+
+### 首次同步前自动补历史（可选）
+默认需要先手动运行一次 `yarn migrate_garmin_*` 迁移历史，再开启定时同步。设置 `GARMIN_AUTO_HISTORY=true` 可省掉这一步：某个同步方向**还没有同步游标**（通常是第一次同步；`db/garmin.db` 被删除、或 `docker run` 没挂载 /app/db 持久化时，每次运行都算）时，`sync_*` / `sync_all_*` 会先迁移全部历史**活动**，再继续增量同步（Wellness 历史仍需 `migrate_wellness_*` / `migrate_all_*`）。已有游标或开关关闭（默认）时不起作用；想重新补历史，请手动运行 `yarn migrate_garmin_*`（已有的会被比对跳过）。
+- 耗时较长：约每条 4–6 秒，几百条要几十分钟，没有短超时，推荐本地 / Docker。**GitHub Actions 自带 workflow 没有透传 `GARMIN_AUTO_HISTORY`，Actions 下默认不生效（往 Secrets 加同名变量也没用，除非自行在 workflow 的 `env:` 里加）；同步步骤还有 15 分钟超时会中断首次补历史，建议仍先手动运行迁移 workflow。** 日志里持续出现 `[迁移进度]` 行（约每分钟一行）就是正常运行，不要 `docker restart`（只会白白重跑一遍比对，更慢）；本地用 cron 时，请先手动跑一次 `yarn sync_*` 到结束再加定时（cron 没有互斥，第二个进程会重复补历史）。
+- 补历史时忽略 `GARMIN_MIGRATE_START` 和 `GARMIN_MIGRATE_AUTO_PAGE`，日志同样写入 `log/migrate_*`（每次失败重试的补历史都会生成新的日志文件，没有自动清理，长期失败时请定期清理）。
+- 失败都不记录游标、下次重来（已成功的比对跳过）：上传失败记入 `log/migrate_*_failed.log`，退出码 0，Bark 为「部分上传失败」，本次跳过增量同步；下载或解压某条活动抛错则中断整轮（退出码 1，Bark 为「同步中断」，报错和 `log/migrate_*_failed.log` 里会写明「第 N 条、活动ID、开始时间」，可能有无原始文件的活动（如手工录入的），可用活动 ID 去 Garmin Connect 查看）。脱身办法：设回 `GARMIN_AUTO_HISTORY=false` 恢复增量同步（以目标端最新活动为基线），再手动运行 `yarn migrate_garmin_*`，把 `GARMIN_MIGRATE_START` 设为 N+1（从 1 起计，1=最新一条，含第 START 条本身）即可从下一条继续；跳过的那一条，以及同一轮 `log/migrate_*_failed.log` 里记录的上传失败条目，都需要手动处理（设回 false 后增量同步以目标端最新活动为基线，更早的失败条目不会被补上）。
+- 历史超过 999 条且持续有失败时，每个周期会把更早的活动重新下载上传一遍（靠 409 跳过），遇到限流会放大请求量；迁移循环遇到上传限流（429）不会中止，会继续处理剩余活动，请留意日志并尽快处理失败或把开关设回 false。
 
 ### 迁移日志
 迁移运行时的完整日志会同时写入 `log/` 目录（容器内为 `/app/log`，compose 已自动挂载到宿主机 `./log`）：
