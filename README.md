@@ -265,7 +265,7 @@ RESTART_POLICY=unless-stopped
 
 - 间隔：不超过 7 位的正整数（分钟）。先立即同步一次，之后每轮结束后等待这么久；不设、留空或 `0` 表示不循环（默认）；命令是 `yarn sync_*` 时其他值会直接报错退出。
 - **重启策略警告**：`unless-stopped` 是服务级设置，容器退出后（无论退出码、无论什么命令）都会被 Docker 自动重启，所以只有设置了有效间隔且命令是 `yarn sync_*` 时才使用（不要用 `always`）。没设或设为 `0` 的间隔、命令是 `migrate_*`（跑一次就退出）会被反复拉起，造成连续重复同步 / 重复迁移，并可能触发登录限流；间隔写错则脚本在启动 yarn 前就报错退出，只会反复重启并报错、不会同步。好处是 Docker 服务或主机重启后自动恢复；手动 `docker stop` / `docker-compose stop` 后不会被拉起，需 `docker start daily-sync` 或 `docker-compose up -d`。跑迁移前请先去掉 `.env` 里这两项。
-- 失败与负载：某轮退出码非 0 不会让容器退出，下个周期重试；个别活动（或 Wellness）上传失败不会让退出码变非 0，要看该轮输出里的“失败”/`failed` 条目。`sync_wellness_*`（以及开启了 `GARMIN_SYNC_WELLNESS` 的 `sync_all_*`）每轮都会重复检查最近几天的健康数据，间隔宜设更长；登录持续失败（密码错、ECG 验证码、被限流）会每个周期重试登录，间隔不要低于 15 分钟。没有单轮超时：日志只有“第 N 轮开始”而长期没有结束行，说明该轮卡住，执行 `docker restart daily-sync`。
+- 失败与负载：某轮退出码非 0 不会让容器退出，下个周期重试；个别活动（或 Wellness）上传失败不会让退出码变非 0，要看该轮输出里的“失败”/`failed` 条目。`sync_wellness_*`（以及开启了 `GARMIN_SYNC_WELLNESS` 的 `sync_all_*`）每轮都会重复检查最近几天的健康数据，间隔宜设更长；登录持续失败（密码错、ECG 验证码、被限流）会每个周期重试登录，间隔不要低于 15 分钟。没有单轮超时：日志只有“第 N 轮开始”而长期没有结束行，说明该轮卡住，执行 `docker restart daily-sync`（开启 `GARMIN_AUTO_HISTORY` 的首轮补历史除外：只要日志还在持续出现 `[迁移进度]` 行就是正常运行，不要重启）。
 - 运维：`docker logs -f daily-sync` 应能看到 `[scheduler]` 行（看不到：镜像没重建、命令不是 `yarn sync_*`，或间隔没生效）；改 `.env` 后要 `docker-compose up -d --force-recreate`（`docker restart` 不会重读 `.env`，单纯 `up -d` 也可能检测不到 `env_file` 的变化）；停止用 `docker stop daily-sync` 或 `docker-compose down`。
 
 用 `docker run` 的话：仅当命令是 `yarn sync_*` 且 `.env` 里已有有效间隔时才加 `--restart unless-stopped`（改成 `migrate_*` 前先去掉），也先手动跑通一次（若已有同名容器先 `docker rm daily-sync`；compose 用户 `docker-compose up` 之后同理）。示例：
