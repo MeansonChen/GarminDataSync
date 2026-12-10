@@ -75,6 +75,8 @@ export const GARMIN_MIGRATE_START_DEFAULT = envOrDefault('GARMIN_MIGRATE_START',
 // 佳明每次同步时检查的最多的数量
 export const GARMIN_SYNC_NUM_DEFAULT = 10;
 export const GARMIN_SYNC_WELLNESS_DEFAULT = envOrDefault('GARMIN_SYNC_WELLNESS', envOrDefault('GARMIN_SYNC_WELLNESS_DEFAULT', 'false'));
+// 首次同步（该方向没有同步游标）前自动补齐历史活动，默认关闭；见 garmin_common.ts 的 autoMigrateHistoryBeforeSync
+export const GARMIN_AUTO_HISTORY_DEFAULT = envOrDefault('GARMIN_AUTO_HISTORY', envOrDefault('GARMIN_AUTO_HISTORY_DEFAULT', 'false'));
 export const GARMIN_WELLNESS_SYNC_DAYS_DEFAULT = envOrDefault('GARMIN_WELLNESS_SYNC_DAYS', envOrDefault('GARMIN_WELLNESS_SYNC_DAYS_DEFAULT', '1'));
 // 佳明迁移时检查的天数范围
 export const GARMIN_WELLNESS_MIGRATE_DAYS_DEFAULT = envOrDefault('GARMIN_WELLNESS_MIGRATE_DAYS', envOrDefault('GARMIN_WELLNESS_MIGRATE_DAYS_DEFAULT', '0'));
