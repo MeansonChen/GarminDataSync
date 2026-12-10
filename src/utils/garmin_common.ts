@@ -7,8 +7,9 @@ import {
 } from '../constant';
 import { GarminClientType } from './type';
 import { attachLogFile } from './migration_logger';
+import { isBarkConfigured, sendBark } from './bark';
 import { getSyncCursor, setSyncCursor } from './sqlite';
-import type { SyncRunResult } from './sync_notify';
+import { DIRECTION_LABEL, SyncRunResult } from './sync_notify';
 import _ from 'lodash';
 const decompress = require('decompress');
 
@@ -138,10 +139,13 @@ export interface AutoHistoryParams {
     logName: string;
     // 现有的迁移函数（由调用方传入，避免 garmin_common 反向依赖 garmin_cn / garmin_global）
     migrate: (options: MigrateOptions) => Promise<MigrateRunResult>;
+    // 历史迁移完成通知的发送函数（可注入，测试用）。缺省：配置了 BARK_KEY 才用 sendBark 发送，否则什么都不做、不联网
+    notify?: (title: string, body: string) => Promise<unknown>;
 }
 
 export interface AutoHistoryOutcome {
-    // 补历史的结果（未触发时全为 0），由调用方并入同步结果
+    // 补历史的结果，由调用方并入同步结果：未触发、或补历史成功时全为 0（成功时的历史条数由"历史迁移完成"通知单独报告，
+    // 不并入本轮的"新增 N 条"）；有失败时带历史迁移的 uploaded/duplicate/failed
     result: SyncRunResult;
     // true：补历史有失败，调用方应跳过本次增量同步，直接返回 result
     skipIncremental: boolean;
@@ -155,15 +159,40 @@ const DIRECTION_NAME: Record<AutoHistoryParams['direction'], string> = {
     GLOBAL2CN: '国际区 → 国区',
 };
 
+const defaultHistoryNotify = async (title: string, body: string): Promise<unknown> =>
+    isBarkConfigured() ? sendBark(title, body) : undefined;
+
+/**
+ * 发"历史迁移完成"里程碑通知。通知出错（抛错/没发出去/超时）都只打印，绝不影响补历史的返回值、游标和之后的增量同步；
+ * 默认实现最多被 sendBark 的 5 秒超时拖慢，没配置 BARK_KEY 时不联网。
+ * 与日常"新增 N 条活动"通知（BARK_NOTIFY_SUCCESS）无关，也不读写 garmin_notify_state。
+ */
+const notifyHistoryDone = async (params: AutoHistoryParams, migrated: MigrateRunResult): Promise<void> => {
+    const title = `${DIRECTION_LABEL[params.direction]} 历史迁移完成`;
+    const body = `共 ${migrated.total} 条：新上传 ${migrated.uploaded}，已存在跳过 ${migrated.duplicate}；之后每轮增量同步`;
+    try {
+        const sent = await (params.notify ?? defaultHistoryNotify)(title, body);
+        if (sent === false) {
+            console.warn('自动补历史：历史迁移完成通知未发出，不影响同步');
+        }
+    } catch (e) {
+        console.warn(`自动补历史：历史迁移完成通知出错，已忽略: ${e?.message ?? e}`);
+    }
+};
+
 /**
  * 首次同步前自动补齐历史（可选，GARMIN_AUTO_HISTORY=true）。两个同步方向共用。
  * 当且仅当 开关开启 且 该方向没有同步游标 时才执行，其余情况什么都不做（不调用 Garmin API、不写库；
  * 开关开启且已有游标时只会读一次游标，开关关闭时连游标都不读）：
  * 1. 迁移开始前先取源端最新一条活动的 startTimeLocal 作为 latest
  * 2. 调用迁移函数（full: true）对全部历史做"比对 + 上传"
- * 3. 无失败：游标设为 latest，调用方接着做原有增量同步（只会处理迁移期间新产生的活动）
+ * 3. 无失败：游标设为 latest，游标写入成功后立刻发一条"历史迁移完成"通知（有 Bark 配置才发，见 notifyHistoryDone），
+ *    调用方接着做原有增量同步（只会处理迁移期间新产生的活动）。必须紧跟在写游标之后、不能留给调用方：游标一旦写入，
+ *    下一轮就不会再补历史，之后增量同步若抛错而通知还没发，这条通知就永远丢了（游标存在后不再补历史，所以每个方向正常只发一次；
+ *    游标没保存下来时会重复补历史并重发）。
+ *    历史条数只在这条通知里报告，返回的 result 为全 0
  * 4. 有失败：不设游标，调用方跳过本次增量同步（否则增量同步会以目标端最新活动为基线并写入游标，失败条目将永远不会重试）；
- *    下一轮仍没有游标，会再次补历史，已成功的被比对跳过，只重试失败的
+ *    下一轮仍没有游标，会再次补历史，已成功的被比对跳过，只重试失败的；不发"历史迁移完成"通知，返回的 result 仍带历史迁移的 uploaded/duplicate/failed
  * 迁移过程中抛错则原样抛出，不设游标。
  */
 export const autoMigrateHistoryBeforeSync = async (params: AutoHistoryParams): Promise<AutoHistoryOutcome> => {
@@ -215,7 +244,8 @@ export const autoMigrateHistoryBeforeSync = async (params: AutoHistoryParams): P
     }
     await setSyncCursor(params.direction, latest);
     console.log(`自动补历史完成：共处理 ${migrated.total} 条（新上传 ${migrated.uploaded}，重复跳过 ${migrated.duplicate}），已记录同步游标 【 ${latest} 】，继续增量同步`);
-    return { result, skipIncremental: false };
+    await notifyHistoryDone(params, migrated);
+    return { result: none.result, skipIncremental: false };
 };
 
 let lastProgressLogAt = 0;
