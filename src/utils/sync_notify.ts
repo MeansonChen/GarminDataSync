@@ -11,6 +11,12 @@ export interface SyncRunResult {
     failedCount: number;
 }
 
+// 两个同步方向在通知标题里的名称。入口脚本的 runWithNotify label 和补历史完成通知（garmin_common.ts）共用这一份，避免两处各写一份而漂移
+export const DIRECTION_LABEL = {
+    CN2GLOBAL: 'Garmin CN -> Garmin Global',
+    GLOBAL2CN: 'Garmin Global -> Garmin CN',
+} as const;
+
 // 两类失败分开计数：interrupt=同步中断（登录/key/网络/下载等抛错）；upload=同步跑完但有活动上传失败
 export type FailureCategory = 'interrupt' | 'upload';
 
@@ -29,7 +35,7 @@ export interface NotifyDeps {
 }
 
 export interface RunNotifyOptions {
-    // 通知标题里的方向，如 'Garmin CN -> Garmin Global'
+    // 通知标题里的方向，取 DIRECTION_LABEL 里的值（如 'Garmin CN -> Garmin Global'）
     label: string;
     // 通知标题里的动作，如 '同步' / '全量同步' / 'Wellness 同步' / '迁移'
     action: string;

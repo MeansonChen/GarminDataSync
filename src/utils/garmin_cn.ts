@@ -346,7 +346,8 @@ export const syncGarminCNActivities2GarminGlobal = async (
     } else {
         console.log(`同步结束：新增 ${actualNewActivityCount} 条，重复 ${duplicateCount} 条，失败 ${failedCount} 条；存在失败，同步游标未推进，下次同步将重试失败条目`);
     }
-    // 补历史的结果（未触发时全为 0）并入本次增量同步的结果
+    // 补历史未触发或成功时结果为全 0（成功时的历史条数由"历史迁移完成"通知单独报告，不并入本轮的"新增 N 条"）；
+    // 有失败的路径已在上面直接返回，所以这里的合并只是防御性的（此处 autoHistory.result 恒为全 0，返回值里的条数来自本次增量同步）
     return mergeSyncRunResult(autoHistory.result, { newCount: actualNewActivityCount, duplicateCount, failedCount });
 };
 

@@ -1,9 +1,9 @@
 import { getGaminCNClient } from './utils/garmin_cn';
 import { getGaminGlobalClient } from './utils/garmin_global';
 import { migrateGarminWellnessByDateRange } from './utils/garmin_wellness';
-import { runWithNotify } from './utils/sync_notify';
+import { DIRECTION_LABEL, runWithNotify } from './utils/sync_notify';
 
-runWithNotify({ label: 'Garmin CN -> Garmin Global', action: 'Wellness 迁移' }, async () => {
+runWithNotify({ label: DIRECTION_LABEL.CN2GLOBAL, action: 'Wellness 迁移' }, async () => {
     const clientCN = await getGaminCNClient();
     const clientGlobal = await getGaminGlobalClient();
     if (!clientCN || !clientGlobal) {

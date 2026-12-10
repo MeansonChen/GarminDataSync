@@ -91,7 +91,7 @@ GARMIN_WELLNESS_MIGRATE_START_DAYS=0
 | `BARK_KEY` | Bark 设备 key。不配置则不发任何通知，也不做失败计数，见下文「通知（Bark）」 | 空 |
 | `BARK_SERVER` | 自建 Bark 服务器地址（含 `http://` 或 `https://`，末尾斜杠可有可无，可带路径前缀；只写地址，不要拼 key）。`yarn rq` 不使用它 | `https://api.day.app` |
 | `BARK_FAIL_THRESHOLD` | 同一类失败连续出现多少次（按运行次数计）才通知一次；需为 >=1 的整数（最多 6 位数字），`1` 表示失败立即通知；其余写法（0、负数、小数、非数字、超长）会警告并回落到默认值，`0` 不表示关闭 | 3 |
-| `BARK_NOTIFY_SUCCESS` | 设为 `true` 时，同步到新活动也发通知（`新增 N 条活动`） | false |
+| `BARK_NOTIFY_SUCCESS` | 设为 `true` 时，日常增量同步到新活动也发通知（`新增 N 条活动`）。只管日常增量，不控制首次补历史完成的「历史迁移完成」通知，详见下文「通知（Bark）」 | false |
 
 注意：`.env` 的值不要带引号或分号——`docker run --env-file` 不会剥引号、分号会被当成值的一部分（会变成错误密码或 NaN 参数）。
 
@@ -106,7 +106,7 @@ Garmin 推出了 [Connect Personal API](https://developer.garmin.com/gc-develope
 - 这些变量通过 `.env` 读取，本地运行和 Docker 都有效；仓库自带的 GitHub Actions workflow 目前没有透传它们，要在 Actions 里使用，需要自行在 workflow 的 `env:` 里加入对应的 secrets。
 
 ### 通知（Bark）
-可以通过 [Bark](https://github.com/Finb/Bark) 收到同步失败的通知。不配置 `BARK_KEY` 则不发任何通知，也不做失败计数。
+可以通过 [Bark](https://github.com/Finb/Bark) 收到同步失败的通知，以及首次补历史（`GARMIN_AUTO_HISTORY`）完成的通知。不配置 `BARK_KEY` 则不发任何通知，也不做失败计数。
 
 ```dotenv
 # 最简配置：使用官方 Bark 服务器
@@ -128,7 +128,13 @@ BARK_NOTIFY_SUCCESS=true
 - 「连续」的含义：同步中断的计数，会被任何跑完整轮的运行清零（即使该轮有活动上传失败）；部分上传失败的计数，只会被「跑完整轮且没有上传失败」的运行清零，中间夹着一次同步中断（没跑完）不会清零它。
 - 计数按「同步方向 + 类别」分别记录（国区 → 国际区、国际区 → 国区互不影响）：`sync_*` 与 `sync_all_*` 共用一份计数，`sync_wellness_*` 单独一份（只有「同步中断」一类）。计数保存在 `db/garmin.db`，和同步游标一样。
 - 如果 `db/garmin.db` 无法读写（只读、损坏等），失败次数记不下来，这时每次失败都会直接通知（不再按次数合并）。
-- `BARK_NOTIFY_SUCCESS=true` 时，增量同步（`sync_*` / `sync_all_*`）到新活动会发一条通知（`新增 N 条活动`），默认关闭；同步有上传失败时，这条通知的正文会附带失败条数（`新增 N 条活动，另有 M 条上传失败`），不受 `BARK_FAIL_THRESHOLD` 限制。
+- `BARK_NOTIFY_SUCCESS=true` 时，日常增量同步（`sync_*` / `sync_all_*`）到新活动会发一条通知（`新增 N 条活动`），默认关闭；N 只算本轮增量同步新上传的活动，首次补历史成功完成的那些不计入（由「历史迁移完成」通知单独报告）；补历史有失败的那一轮除外：该轮已上传的条数仍计入 N（同时附带失败条数），且不发「历史迁移完成」。同步有上传失败时，这条通知的正文会附带失败条数（`新增 N 条活动，另有 M 条上传失败`），不受 `BARK_FAIL_THRESHOLD` 限制。
+- 首次补历史完成时（开启 `GARMIN_AUTO_HISTORY` 的首次完整迁移）会发一条独立的通知，例如 `Garmin CN -> Garmin Global 历史迁移完成`（国际区 → 国区方向则是 `Garmin Global -> Garmin CN 历史迁移完成`），正文为 `共 X 条：新上传 U，已存在跳过 D；之后每轮增量同步`。
+  - 没有单独的开关：只要配置了 `BARK_KEY` 就发，不受 `BARK_NOTIFY_SUCCESS`、`BARK_FAIL_THRESHOLD` 影响，也不计入失败计数。
+  - 只在迁移没有失败、同步游标写入成功之后发送；补历史有失败或抛错时不发（失败仍按上面的规则通知）。
+  - U / D 只统计最后这次成功完成的那一遍迁移：若前几轮有失败后重试，前几轮已传成功的会算作「已存在」。例如第 1 轮传成 2 条、1 条失败，第 2 轮成功时通知是 `共 3 条：新上传 1，已存在跳过 2`。
+  - 游标写入后下一轮不再补历史，所以每个方向正常只发一次；游标没保存下来时（`db/garmin.db` 被删除、`docker run` 没挂载 `/app/db`）每次运行都会重新补历史，也会重新发。
+  - 这条通知没发出去只打印日志，不影响同步，也不会补发。手动运行 `migrate_*` 不发这条通知。
 - 历史迁移（`migrate_*`）运行失败（抛错中断，退出码 1）时立即通知，不计次数；迁移中单条活动上传失败只记入 `log/` 下的 `_failed.log`，不通知。
 - 通知请求会等待发出（最多 5 秒）再退出；通知失败只打印日志，不影响同步结果和退出码。
 - GitHub Actions：`BARK_KEY` 等配置在 Secrets 里，`BARK_FAIL_THRESHOLD` / `BARK_NOTIFY_SUCCESS` 建议配置在 Variables（见下文「Github运行方案」）。
@@ -137,7 +143,7 @@ BARK_NOTIFY_SUCCESS=true
 - 验证通知通道：执行 `curl "<BARK_SERVER>/<你的key>/测试/hello"`，能收到推送即通道正常。默认阈值 3 时前两次失败不会推送，日志里会有 `[bark] ... 未达到通知次数`；想快速看到效果，可临时设 `BARK_FAIL_THRESHOLD=1`。
 - 用 Docker 时还要在容器内验证网络（宿主机能通不代表容器能通）：`docker-compose run --rm daily-sync wget -qO- "<完整推送URL>"`，URL 即上面 `curl` 用的那个。
 - `BARK_SERVER` 只写服务器地址（可带路径前缀），**不要把 key 拼进去**（Bark App 里显示的完整推送 URL 不要整段粘贴）。地址必须以 `http://` 或 `https://` 开头且格式合法，否则会在日志里提示并跳过通知；地址里不要带 `?`、`#`、空格、分号、引号等特殊字符，也不要有中文（`.env` 行尾不要写 `# 注释` 或 `;`）；不合规的地址会被判为格式不正确并跳过。要写最终地址：请求不会跟随重定向，服务端若把 http 重定向到 https，请直接写 `https://`。
-- 通知只在发生失败、失败后恢复（或开启了 `BARK_NOTIFY_SUCCESS` 且有新活动）时才发；配置写法错误（缺 scheme、带 `#` / `?` / 空格、重定向、证书问题）只会在日志（`docker logs`）里出现 `[bark]` 开头的行，所以配好后建议先用上面的 `curl` 验证通道。
+- 通知只在发生失败、失败后恢复、首次补历史完成（或开启了 `BARK_NOTIFY_SUCCESS` 且有新活动）时才发；配置写法错误（缺 scheme、带 `#` / `?` / 空格、重定向、证书问题）只会在日志（`docker logs`）里出现 `[bark]` 开头的行，所以配好后建议先用上面的 `curl` 验证通道。
 - 容器里的 `localhost` / `127.0.0.1` 指向容器自己；自建 Bark 在宿主机或别的容器时，请用 `host.docker.internal`（Linux 上需要额外配置 `host-gateway`）、compose 服务名或局域网 IP。
 - 自签名 HTTPS 证书会被拒绝（没有跳过校验的选项）：内网可以用 `http://`，或换成受信任的证书。
 - 失败次数存在 `db/garmin.db`：`docker-compose.yml` 已挂载 `./db`；用 `docker run` 时需要自己挂载 `/app/db`，否则每次运行计数都从 0 开始，阈值大于 1 时永远不会通知。
@@ -204,6 +210,7 @@ yarn migrate_garmin_global_to_cn
 ### 首次同步前自动补历史（可选）
 默认需要先手动运行一次 `yarn migrate_garmin_*` 迁移历史，再开启定时同步。设置 `GARMIN_AUTO_HISTORY=true` 可省掉这一步：某个同步方向**还没有同步游标**（通常是第一次同步；`db/garmin.db` 被删除、或 `docker run` 没挂载 /app/db 持久化时，每次运行都算）时，`sync_*` / `sync_all_*` 会先迁移全部历史**活动**，再继续增量同步（Wellness 历史仍需 `migrate_wellness_*` / `migrate_all_*`）。已有游标或开关关闭（默认）时不起作用；想重新补历史，请手动运行 `yarn migrate_garmin_*`（已有的会被比对跳过）。
 - 耗时较长：约每条 4–6 秒，几百条要几十分钟，没有短超时，推荐本地 / Docker。**GitHub Actions 自带 workflow 没有透传 `GARMIN_AUTO_HISTORY`，Actions 下默认不生效（往 Secrets 加同名变量也没用，除非自行在 workflow 的 `env:` 里加）；同步步骤还有 15 分钟超时会中断首次补历史，建议仍先手动运行迁移 workflow。** 日志里持续出现 `[迁移进度]` 行（约每分钟一行）就是正常运行，不要 `docker restart`（只会白白重跑一遍比对，更慢）；本地用 cron 时，请先手动跑一次 `yarn sync_*` 到结束再加定时（cron 没有互斥，第二个进程会重复补历史）。
+- 补历史完成（迁移没有失败、游标写入成功）时，配置了 `BARK_KEY` 就会发一条独立的「历史迁移完成」通知（不受 `BARK_NOTIFY_SUCCESS` 影响），这些历史条数不会算进同一轮的「新增 N 条活动」（补历史有失败的那一轮除外），详见上文「通知（Bark）」。
 - 补历史时忽略 `GARMIN_MIGRATE_START` 和 `GARMIN_MIGRATE_AUTO_PAGE`，日志同样写入 `log/migrate_*`（每次失败重试的补历史都会生成新的日志文件，没有自动清理，长期失败时请定期清理）。
 - 失败都不记录游标、下次重来（已成功的比对跳过）：上传失败记入 `log/migrate_*_failed.log`，退出码 0，Bark 为「部分上传失败」，本次跳过增量同步；下载或解压某条活动抛错则中断整轮（退出码 1，Bark 为「同步中断」，报错和 `log/migrate_*_failed.log` 里会写明「第 N 条、活动ID、开始时间」，可能有无原始文件的活动（如手工录入的），可用活动 ID 去 Garmin Connect 查看）。脱身办法：设回 `GARMIN_AUTO_HISTORY=false` 恢复增量同步（以目标端最新活动为基线），再手动运行 `yarn migrate_garmin_*`，把 `GARMIN_MIGRATE_START` 设为 N+1（从 1 起计，1=最新一条，含第 START 条本身）即可从下一条继续；跳过的那一条，以及同一轮 `log/migrate_*_failed.log` 里记录的上传失败条目，都需要手动处理（设回 false 后增量同步以目标端最新活动为基线，更早的失败条目不会被补上）。
 - 历史超过 999 条且持续有失败时，每个周期会把更早的活动重新下载上传一遍（靠 409 跳过），遇到限流会放大请求量；迁移循环遇到上传限流（429）不会中止，会继续处理剩余活动，请留意日志并尽快处理失败或把开关设回 false。
@@ -291,7 +298,7 @@ GARMIN_MIGRATE_START         # 历史活动迁移起始位置，迁移 workflow 
 BARK_KEY                     # 可选，Bark 设备 key，配置后才会发通知
 BARK_SERVER                  # 可选，自建 Bark 服务器地址，默认 https://api.day.app
 BARK_FAIL_THRESHOLD          # 可选，同一类失败连续多少次才通知一次，默认 3（建议配置在 Variables）
-BARK_NOTIFY_SUCCESS          # 可选，true 时同步到新活动也通知，默认关闭（建议配置在 Variables）
+BARK_NOTIFY_SUCCESS          # 可选，true 时日常增量同步到新活动也通知，默认关闭（建议配置在 Variables）
 ```
 
 `BARK_FAIL_THRESHOLD`（如 3）和 `BARK_NOTIFY_SUCCESS`（true）这类很短的值如果存成 Secrets，Actions 会把日志里所有等于该值的字符串打码（一个 `3` 会让日志里所有的 3 变成 `***`）。所以这两项建议配置在 Variables（`Settings -> Secrets and variables -> Actions -> Variables`），Sync workflow 先读 Variables，没有再读同名 Secrets；其余变量（尤其 `BARK_KEY`）仍然用 Secrets。
